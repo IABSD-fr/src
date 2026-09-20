@@ -1,7 +1,7 @@
 #	$OpenBSD: Makefile,v 1.33 2026/12/06 21:09:37 deraadt Exp $
 
 FS=		miniroot${OSrev}.img
-FSSIZE=		8576
+FSSIZE=		8704
 FSDISKTYPE=	mini34
 CDROM=		cd${OSrev}.iso
 MOUNT_POINT=	/mnt
