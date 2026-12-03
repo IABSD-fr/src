@@ -107,7 +107,11 @@ echo "NCPU=${NCPU}"
 if ${DO_CLEAN}; then
 	echo "=== Cleaning ==="
 	run rm -rf /usr/obj/*
+	run cd /usr/src
+	run make clean
 	run rm -rf /usr/xobj/*
+	run cd /usr/xenocara
+	run make clean
 	run rm -rf /usr/ports/logs/*
 	run rm -rf /usr/ports/packages/*
 	run rm -rf /usr/ports/pobj/*
