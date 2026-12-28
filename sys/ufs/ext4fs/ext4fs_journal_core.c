@@ -34,6 +34,7 @@
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/queue.h>
+#include <sys/sched.h>
 #include <sys/specdev.h>
 #include <sys/task.h>
 #include <sys/time.h>
@@ -110,6 +111,7 @@ RB_HEAD(ext4fs_journal_revoke_block_tree, ext4fs_journal_revoke);
 
 struct ext4fs_journal_io_batch {
 	struct mutex	 jib_lock;
+	u_int64_t	 jib_submitted;
 	u_int32_t	 jib_pending;
 	int		 jib_error;
 };
@@ -182,11 +184,34 @@ struct ext4fs_journal_stall_entry {
 	enum ext4fs_journal_transaction_state state;
 };
 
+struct ext4fs_journal_stall_thread {
+	pid_t		 pid;
+	pid_t		 tid;
+	int		 state;
+	const volatile void *wchan;
+	char		 wmesg[32];
+};
+
+/* Updated by the checkpoint worker under j_lock. */
+struct ext4fs_journal_checkpoint_progress {
+	const char	*phase;
+	u_int64_t	 fsblock;
+	u_int32_t	 sequence;
+	u_int32_t	 total;
+	u_int32_t	 skipped;
+};
+
 struct ext4fs_journal_stall_info {
 	struct ext4fs_journal_stall_entry
 			 queue[EXT4FS_JOURNAL_STALL_QUEUE_MAX];
 	struct ext4fs_journal_stall_entry running;
 	struct ext4fs_journal_stall_entry committing;
+	struct ext4fs_journal_stall_thread worker;
+	struct ext4fs_journal_stall_thread cleaner;
+	struct ext4fs_journal_checkpoint_progress checkpoint;
+	u_int64_t	 submitted;
+	u_int32_t	 pending;
+	int		 io_error;
 	u_int32_t	 head;
 	u_int32_t	 tail;
 	u_int32_t	 free;
@@ -202,6 +227,9 @@ struct ext4fs_journal_stall_info {
 	int		 has_committing;
 	int		 has_active;
 	int		 has_handoff;
+	int		 has_worker;
+	int		 has_cleaner;
+	int		 has_checkpoint;
 };
 
 struct ext4fs_journal {
@@ -211,6 +239,11 @@ struct ext4fs_journal {
 	struct proc	*j_handoff;
 	struct ext4fs_journal_transaction *j_running;
 	struct ext4fs_journal_transaction *j_committing;
+	/* Valid under j_lock until the synchronous commit call returns. */
+	struct proc	*j_commit_owner;
+	/* Stack batch published only while checkpoint() is using it. */
+	struct ext4fs_journal_io_batch *j_checkpoint_io;
+	struct ext4fs_journal_checkpoint_progress j_checkpoint;
 	struct ext4fs_journal_transaction_head j_committed;
 	struct timeout	 j_commit_timeout;
 	struct task	 j_commit_task;
@@ -880,6 +913,7 @@ static void
 ext4fs_journal_io_init (struct ext4fs_journal_io_batch *batch)
 {
 	mtx_init(&batch->jib_lock, IPL_BIO);
+	batch->jib_submitted = 0;
 	batch->jib_pending = 0;
 	batch->jib_error = 0;
 }
@@ -897,6 +931,7 @@ ext4fs_journal_io_submit (struct ext4fs_journal_io_batch *batch,
 	bp->b_iodone = ext4fs_journal_write_iodone;
 	mtx_enter(&batch->jib_lock);
 	KASSERT(batch->jib_pending != UINT32_MAX);
+	batch->jib_submitted++;
 	batch->jib_pending++;
 	mtx_leave(&batch->jib_lock);
 	/* The device bufq bounds writes at its high-water mark. */
@@ -925,6 +960,7 @@ ext4fs_journal_io_submit_raw (
 	bp->b_iodone = ext4fs_journal_write_iodone;
 	mtx_enter(&batch->jib_lock);
 	KASSERT(batch->jib_pending != UINT32_MAX);
+	batch->jib_submitted++;
 	batch->jib_pending++;
 	mtx_leave(&batch->jib_lock);
 	VOP_STRATEGY(devvp, bp);
@@ -1814,9 +1850,12 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 	struct m_ext4fs *fs;
 	struct ufsmount *ump;
 	struct buf *bp;
+	u_int32_t total;
+	int error;
 
 	ump = VFSTOUFS(journal->j_mp);
 	fs = ump->um_e4fs;
+	total = 0;
 	TAILQ_FOREACH(metadata, &tx->jt_metadata, jm_entry) {
 		if (metadata->jm_buf != NULL || ! metadata->jm_dirty ||
 		    metadata->jm_owner != NULL ||
@@ -1824,8 +1863,19 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 		    metadata->jm_snapshot_size != journal->j_blocksize ||
 		    metadata->jm_fsblock >= fs->m_blocks_count)
 			return (EINVAL);
+		total++;
 	}
 	ext4fs_journal_io_init(&batch);
+	mtx_enter(&journal->j_lock);
+	KASSERT(journal->j_commit_owner == curproc);
+	KASSERT(journal->j_checkpoint_io == NULL);
+	journal->j_checkpoint_io = &batch;
+	memset(&journal->j_checkpoint, 0,
+	    sizeof(journal->j_checkpoint));
+	journal->j_checkpoint.phase = "scan";
+	journal->j_checkpoint.sequence = tx->jt_sequence;
+	journal->j_checkpoint.total = total;
+	mtx_leave(&journal->j_lock);
 	while ((metadata = TAILQ_FIRST(&tx->jt_metadata)) != NULL) {
 		if (ext4fs_journal_metadata_revoked(tx,
 		    metadata->jm_fsblock)) {
@@ -1834,8 +1884,15 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 			free(metadata->jm_snapshot, M_UFSMNT,
 			    metadata->jm_snapshot_size);
 			free(metadata, M_UFSMNT, sizeof(*metadata));
+			mtx_enter(&journal->j_lock);
+			journal->j_checkpoint.skipped++;
+			mtx_leave(&journal->j_lock);
 			continue;
 		}
+		mtx_enter(&journal->j_lock);
+		journal->j_checkpoint.phase = "buffer allocation";
+		journal->j_checkpoint.fsblock = metadata->jm_fsblock;
+		mtx_leave(&journal->j_lock);
 		bp = geteblk(metadata->jm_snapshot_size);
 		bp->b_blkno = (daddr_t)EXT4FS_FSBTODB(fs,
 		    metadata->jm_fsblock);
@@ -1848,10 +1905,21 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 		    metadata->jm_snapshot_size);
 		metadata->jm_snapshot = NULL;
 		metadata->jm_snapshot_size = 0;
+		mtx_enter(&journal->j_lock);
+		journal->j_checkpoint.phase = "write submission";
+		mtx_leave(&journal->j_lock);
 		ext4fs_journal_io_submit_raw(&batch, ump->um_devvp, bp);
 		free(metadata, M_UFSMNT, sizeof(*metadata));
 	}
-	return (ext4fs_journal_io_wait(&batch));
+	mtx_enter(&journal->j_lock);
+	journal->j_checkpoint.phase = "write completion";
+	mtx_leave(&journal->j_lock);
+	error = ext4fs_journal_io_wait(&batch);
+	/* A reporter must finish copying the batch before it leaves scope. */
+	mtx_enter(&journal->j_lock);
+	journal->j_checkpoint_io = NULL;
+	mtx_leave(&journal->j_lock);
+	return (error);
 }
 
 static int
@@ -2458,12 +2526,29 @@ ext4fs_journal_stall_copy (
 	entry->state = tx->jt_state;
 }
 
+/* The caller keeps p alive; copy scheduler-owned fields under its lock. */
+static void
+ext4fs_journal_stall_thread_copy (
+    struct ext4fs_journal_stall_thread *thread, struct proc *p)
+{
+	thread->pid = p->p_p->ps_pid;
+	thread->tid = p->p_tid + THREAD_PID_OFFSET;
+	SCHED_LOCK();
+	thread->state = p->p_stat;
+	thread->wchan = p->p_wchan;
+	strlcpy(thread->wmesg, p->p_wchan != NULL &&
+	    p->p_wmesg != NULL ? p->p_wmesg : "none",
+	    sizeof(thread->wmesg));
+	SCHED_UNLOCK();
+}
+
 /* Called with j_lock held; returns with it held. */
 static void
 ext4fs_journal_stall_report (struct ext4fs_journal *journal,
     const char *wmesg)
 {
 	struct ext4fs_journal_stall_info info;
+	struct ext4fs_journal_io_batch *batch;
 	struct ext4fs_journal_transaction *tx;
 	struct mount *mp;
 	u_int32_t i;
@@ -2476,6 +2561,27 @@ ext4fs_journal_stall_report (struct ext4fs_journal *journal,
 	info.free = journal->j_free;
 	info.committed_count = journal->j_committed_count;
 	info.committed_blocks = journal->j_committed_blocks;
+	if (journal->j_commit_owner != NULL) {
+		info.has_worker = 1;
+		ext4fs_journal_stall_thread_copy(&info.worker,
+		    journal->j_commit_owner);
+	}
+	if (cleanerproc != NULL) {
+		info.has_cleaner = 1;
+		ext4fs_journal_stall_thread_copy(&info.cleaner,
+		    cleanerproc);
+	}
+	batch = journal->j_checkpoint_io;
+	if (batch != NULL) {
+		info.has_checkpoint = 1;
+		info.checkpoint = journal->j_checkpoint;
+		/* Same lock order as wait_pending_data(): journal, then I/O. */
+		mtx_enter(&batch->jib_lock);
+		info.submitted = batch->jib_submitted;
+		info.pending = batch->jib_pending;
+		info.io_error = batch->jib_error;
+		mtx_leave(&batch->jib_lock);
+	}
 	if (journal->j_active != NULL) {
 		info.has_active = 1;
 		info.owner_pid = journal->j_active->jh_owner_pid;
@@ -2516,6 +2622,28 @@ ext4fs_journal_stall_report (struct ext4fs_journal *journal,
 	ext4fs_print(mp, "committed accounting: %u transactions, "
 	    "%u blocks\n", info.committed_count,
 	    info.committed_blocks);
+	if (info.has_worker)
+		ext4fs_print(mp, "commit worker pid %d tid %d, "
+		    "state %d, wait %s, wchan %p\n",
+		    info.worker.pid, info.worker.tid, info.worker.state,
+		    info.worker.wmesg, (const void *)info.worker.wchan);
+	if (info.has_cleaner)
+		ext4fs_print(mp, "buffer cleaner pid %d tid %d, "
+		    "state %d, wait %s, wchan %p\n",
+		    info.cleaner.pid, info.cleaner.tid,
+		    info.cleaner.state, info.cleaner.wmesg,
+		    (const void *)info.cleaner.wchan);
+	if (info.has_checkpoint)
+		ext4fs_print(mp, "checkpoint sequence %u, phase %s, "
+		    "fsblock %llu, total %u, skipped %u, "
+		    "submitted %llu, completed %llu, pending %u, "
+		    "error %d\n", info.checkpoint.sequence,
+		    info.checkpoint.phase,
+		    (unsigned long long)info.checkpoint.fsblock,
+		    info.checkpoint.total, info.checkpoint.skipped,
+		    (unsigned long long)info.submitted,
+		    (unsigned long long)(info.submitted - info.pending),
+		    info.pending, info.io_error);
 	if (info.has_active)
 		ext4fs_print(mp, "active owner pid %d tid %d\n",
 		    info.owner_pid, info.owner_tid);
@@ -4084,6 +4212,11 @@ ext4fs_journal_commit_internal (struct mount *mp,
 		queued = 1;
 		checkpoint_last = NULL;
 	}
+	if (tx != NULL && error == 0) {
+		KASSERT(journal->j_commit_busy);
+		KASSERT(journal->j_commit_owner == NULL);
+		journal->j_commit_owner = curproc;
+	}
 	if (journal->j_handoff == curproc) {
 		journal->j_handoff = NULL;
 		wakeup(&journal->j_active);
@@ -4156,6 +4289,9 @@ ext4fs_journal_commit_internal (struct mount *mp,
 	mtx_enter(&journal->j_lock);
 	KASSERT(journal->j_committing == tx);
 	KASSERT(journal->j_commit_busy);
+	KASSERT(journal->j_commit_owner == curproc);
+	KASSERT(journal->j_checkpoint_io == NULL);
+	journal->j_commit_owner = NULL;
 	journal->j_commit_busy = 0;
 	if (error == 0 && journal->j_aborted)
 		error = journal->j_error != 0 ? journal->j_error : EIO;
