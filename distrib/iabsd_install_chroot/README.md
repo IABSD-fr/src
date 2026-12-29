@@ -5,29 +5,50 @@ the same release sets and bundled `etc.tgz`/`xetc.tgz` configuration as the
 `bsd.rd` installer. Uses only base-system tools and runs natively on every
 supported architecture. The host kernel must support the installed userland.
 
-Run interactively:
+Select the destination with `-d`:
+
+```sh
+doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot -d /mnt
+```
+
+`iabsd_install_chroot -d /mnt` uses the iabsd snapshot sets for the host
+architecture at `https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)`.
+Omit `-d` to run interactively. Positional arguments are not accepted:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot
 ```
 
-Or supply an HTTP(S) sets URL and destination:
+Use `-u` to select an HTTP(S) sets URL:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
     -p /usr/src/etc/signify/iabsd-01-base.pub \
-    "https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)" /path/to/chroot
+    -u "https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)" -d /path/to/chroot
 ```
 
 The URL must point to the directory containing the sets for the host
-architecture. Interactive installation defaults to this iabsd snapshot URL.
-A local sets directory is also supported:
+architecture. Use `-s` without `-u` to install from a local sets directory:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
     -p /usr/src/etc/signify/iabsd-01-base.pub \
-    /home/release /path/to/chroot
+    -s /home/release -d /path/to/chroot
 ```
+
+Use both options to download and save the verified sets before installation:
+
+```sh
+doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
+    -p /usr/src/etc/signify/iabsd-01-base.pub \
+    -s /home/release -u "https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)" -d /mnt
+```
+
+The download directory is created if needed; its parent must exist. It must
+be outside the installation destination. Verified sets and metadata replace
+files with matching names there and remain available for later use with
+`-s` without `-u`. Downloads that fail verification do not replace saved files.
+The order of `-s` and `-u` does not matter.
 
 Use the trusted public key matching your release. Without `-p`, `signify`
 selects a base key from `/etc/signify`. Official OpenBSD sets work the same
@@ -41,19 +62,21 @@ signed manifest; local installations verify and retain it when present.
 The destination must be new or empty, and its parent must exist. The release
 is inferred from `baseXX.tgz` in the local directory or authenticated remote
 manifest; use `-r 0.1`, for example, when the source has several releases.
-Only `base` is selected by default. To add other sets:
+Only `base` is selected by default. Use `-S` to choose which sets to install:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
-    -s 'base comp man xbase xshare xfont xserv' \
-    /path/to/sets /path/to/chroot
+    -S 'base comp man xbase xshare xfont xserv' \
+    -s /path/to/sets -d /path/to/chroot
 ```
 
 Use `-n` to download or copy and verify the selected sets and check the
 destination without installing or requiring root. There is no option to
 bypass signature verification. Sets are cached in a private temporary
-directory and removed on exit. Set `TMPDIR` to a directory with enough free
-space for the selected archives if `/tmp` is too small.
+directory and removed on exit. With both `-s` and `-u`, `-n` also saves the
+verified sets in the specified sets directory while leaving the installation
+destination unchanged. Set `TMPDIR` to a directory with enough free space
+for the selected archives if `/tmp` is too small.
 
 After installation:
 

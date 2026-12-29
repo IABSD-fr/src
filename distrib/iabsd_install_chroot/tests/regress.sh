@@ -55,7 +55,7 @@ fail() {
 }
 
 verify() {
-	/bin/ksh "$PROG" -n -p "$PUBKEY" "$@" "$SOURCE" "$DEST"
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -s "$SOURCE" -d "$DEST" "$@"
 }
 
 reject() {
@@ -78,7 +78,7 @@ sign_sets() (
 )
 
 http_verify() {
-	/bin/ksh "$PROG" -n -p "$PUBKEY" "$@" "$HTTP_URL" "$DEST"
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -u "$HTTP_URL" -d "$DEST" "$@"
 }
 
 requests_are() {
@@ -106,15 +106,31 @@ download_tests() {
 	[[ ! -e $DEST ]] || fail 'HTTP verification created the destination'
 	print 'ok: HTTP downloads signed metadata before the selected base set'
 
+	http_verify -s "$WORK/downloaded sets" >"$WORK/log" 2>&1 || {
+		cat "$WORK/log"; fail 'HTTP download directory';
+	}
+	for _file in SHA256.sig SHA256 "INSTALL.$ARCH" base01.tgz BUILDINFO; do
+		cmp "$SOURCE/$_file" "$WORK/downloaded sets/$_file" || fail "saved $_file"
+	done
+	[[ ! -e $WORK/'downloaded sets'/man01.tgz ]] || fail 'saved unselected set'
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -s "$WORK/downloaded sets" -d "$DEST" \
+	    >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'offline reuse of downloaded sets'; }
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -s "$WORK/downloaded sets" -u "$HTTP_URL" -d "$DEST" \
+	    >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'source option order'; }
+	[[ ! -e $DEST ]] || fail 'saving downloads created the destination'
+	print 'ok: combined source options save verified sets for offline reuse'
+	reject 'sets directory must be outside the destination' http_verify -s "$DEST"
+	[[ ! -e $DEST ]] || fail 'overlapping sets directory created the destination'
+
 	: >"$WORK/requests"
-	http_verify -r 0.1 -s 'xbase man base' >"$WORK/log" 2>&1 || {
+	http_verify -r 0.1 -S 'xbase man base' >"$WORK/log" 2>&1 || {
 		cat "$WORK/log"; fail 'HTTP optional sets';
 	}
 	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz man01.tgz xbase01.tgz BUILDINFO
 	print 'ok: HTTP optional sets and explicit release'
 
 	: >"$WORK/requests"
-	reject 'missing comp01.tgz in signed checksum list' http_verify -s 'base comp'
+	reject 'missing comp01.tgz in signed checksum list' http_verify -S 'base comp'
 	requests_are SHA256.sig
 
 	cp "$SOURCE/SHA256.sig" "$WORK/signature.original"
@@ -126,7 +142,9 @@ download_tests() {
 	print 'ok: invalid signatures stop before archive downloads'
 
 	print corrupt >>"$SOURCE/base01.tgz"
-	reject 'set verification failed' http_verify
+	reject 'set verification failed' http_verify -s "$WORK/downloaded sets"
+	cmp "$WORK/base.original" "$WORK/downloaded sets/base01.tgz" ||
+	    fail 'corrupt download replaced saved set'
 	[[ ! -e $DEST ]] || fail 'corrupt HTTP set wrote the destination'
 	cp "$WORK/base.original" "$SOURCE/base01.tgz"
 
@@ -161,9 +179,9 @@ download_tests() {
 	print 'ok: HTTP ambiguous releases require explicit selection'
 
 	reject 'download failed: SHA256.sig' /bin/ksh "$PROG" -n -p "$PUBKEY" \
-	    "${HTTP_URL%/sets}/missing" "$DEST"
+	    -u "${HTTP_URL%/sets}/missing" -d "$DEST"
 	reject 'download failed: base01.tgz' /bin/ksh "$PROG" -n -p "$PUBKEY" \
-	    "${HTTP_URL%/sets}/truncated" "$DEST"
+	    -u "${HTTP_URL%/sets}/truncated" -d "$DEST"
 	[[ ! -e $DEST ]] || fail 'failed HTTP transfer wrote the destination'
 	print 'ok: missing and interrupted downloads leave the destination untouched'
 }
@@ -194,26 +212,42 @@ signify -G -n -p "$PUBKEY" -s "$WORK/test-base.sec"
 sign_sets
 cp "$SOURCE/base01.tgz" "$WORK/base.original"
 
+reject 'invalid destination' /bin/ksh "$PROG" -n -d /
+reject 'invalid destination' /bin/ksh "$PROG" -n -d ''
+reject 'usage:' /bin/ksh "$PROG" -n -u
+reject 'usage:' /bin/ksh "$PROG" -n -d
+reject 'usage:' /bin/ksh "$PROG" -n -s
+reject 'usage:' /bin/ksh "$PROG" -n -S
+reject 'usage:' /bin/ksh "$PROG" -n "$DEST"
+reject 'usage:' /bin/ksh "$PROG" -n -s "$SOURCE" -d "$DEST" extra
+reject '-u requires an HTTP(S) URL' /bin/ksh "$PROG" -n -u "$SOURCE" -d "$DEST"
+reject '-s requires a local sets directory' /bin/ksh "$PROG" -n \
+    -s https://example.invalid/sets -d "$DEST"
+verify >"$WORK/log"
+[[ ! -e $DEST ]] || fail 'verification created the destination'
+grep -qx 'Sets: base01.tgz' "$WORK/log" || fail 'base was not the default'
+print 'ok: local source and destination options'
+
+printf '%s\n' "$DEST" base |
+    /bin/ksh "$PROG" -n -p "$PUBKEY" -s "$SOURCE" >"$WORK/log"
+grep -q 'Sets verified.' "$WORK/log" || fail 'interactive destination with source option'
+[[ ! -e $DEST ]] || fail 'interactive verification wrote target'
+print 'ok: source option with interactive destination'
+
 download_tests
 if $DOWNLOADS_ONLY; then
 	print 'All download regression tests passed.'
 	exit 0
 fi
 
-verify >"$WORK/log"
-[[ ! -e $DEST ]] || fail 'verification created the destination'
-grep -qx 'Sets: base01.tgz' "$WORK/log" || fail 'base was not the default'
-print 'ok: signed base verification leaves destination absent'
-
-verify -s "$(printf 'xbase\tbase\nman base')" >"$WORK/log"
+verify -S "$(printf 'xbase\tbase\nman base')" >"$WORK/log"
 grep -qx 'Sets: base01.tgz man01.tgz xbase01.tgz' "$WORK/log" ||
     fail 'set ordering or whitespace handling'
 print 'ok: optional sets, ordering, duplicate names, and whitespace'
 
-reject 'the base set is required' verify -s man
-reject 'unknown set:' verify -s 'base ../bad'
+reject 'the base set is required' verify -S man
+reject 'unknown set:' verify -S 'base ../bad'
 reject 'invalid release:' verify -r '../0.1'
-reject 'invalid destination' /bin/ksh "$PROG" -n "$SOURCE" /
 
 mkdir "$DEST"
 print keep >"$DEST/.keep"
@@ -223,7 +257,7 @@ mv "$DEST" "$WORK/existing"
 ln -s "$WORK/existing" "$DEST"
 reject 'destination must not be a symbolic link' verify
 reject 'destination must not be a symbolic link' \
-    /bin/ksh "$PROG" -n "$SOURCE" "$DEST/"
+    /bin/ksh "$PROG" -n -s "$SOURCE" -d "$DEST/"
 rm "$DEST"
 
 mv "$SOURCE/INSTALL.$ARCH" "$WORK/INSTALL"
@@ -240,7 +274,7 @@ cp "$WORK/base.original" "$SOURCE/base01.tgz"
 
 signify -G -n -p "$WORK/other-base.pub" -s "$WORK/other-base.sec"
 reject 'set verification failed' /bin/ksh "$PROG" -n \
-    -p "$WORK/other-base.pub" "$SOURCE" "$DEST"
+    -p "$WORK/other-base.pub" -s "$SOURCE" -d "$DEST"
 
 cp "$SOURCE/base01.tgz" "$SOURCE/base02.tgz"
 reject 'specify -r' verify
@@ -256,7 +290,7 @@ sign_sets
 
 (
 	cd "$WORK"
-	/bin/ksh "$PROG" -n -p test-base.pub sets 'relative root' >log
+	/bin/ksh "$PROG" -n -p test-base.pub -s sets -d 'relative root' >log
 )
 [[ ! -e $WORK/'relative root' ]] || fail 'relative verification wrote target'
 print 'ok: relative paths and destination containing spaces'
@@ -277,8 +311,8 @@ sign_sets
 # The unsigned SHA256 must not override the authenticated checksum list.
 cp "$SOURCE/SHA256" "$WORK/signed-checksums"
 print untrusted >"$SOURCE/SHA256"
-/bin/ksh "$PROG" -p "$PUBKEY" -s 'xbase man base' \
-    "$SOURCE" "$DEST" >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail install; }
+/bin/ksh "$PROG" -p "$PUBKEY" -S 'xbase man base' \
+    -s "$SOURCE" -d "$DEST" >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail install; }
 [[ $(cat "$DEST/etc/chroot-test") == fixture ]] || fail 'etc.tgz extraction'
 [[ $(cat "$DEST/etc/X11/chroot-test") == xfixture ]] || fail 'xetc.tgz extraction'
 [[ -f $DEST/usr/share/man/chroot-test ]] || fail 'optional set extraction'
@@ -301,7 +335,7 @@ chroot "$DEST" /bin/ksh -c '[[ $(</etc/chroot-test) == fixture ]]' ||
 print 'ok: extraction, configuration, metadata, device nodes, and real chroot'
 
 mkdir "$WORK/base only"
-/bin/ksh "$PROG" -p "$PUBKEY" "$HTTP_URL" "$WORK/base only" \
+/bin/ksh "$PROG" -p "$PUBKEY" -s "$WORK/install sets" -u "$HTTP_URL" -d "$WORK/base only" \
     >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'base-only install'; }
 [[ ! -e $WORK/'base only'/etc/X11 ]] || fail 'unselected xbase installed'
 [[ ! -e $WORK/'base only'/usr/share/man/chroot-test ]] || fail 'unselected man installed'

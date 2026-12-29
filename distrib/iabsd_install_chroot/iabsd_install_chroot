@@ -26,8 +26,8 @@ err() {
 }
 
 usage() {
-	print -- "usage: ${0##*/} [-n] [-p pubkey] [-r release] [-s sets]"
-	print -- "       [sets-directory-or-url destination]"
+	print -- "usage: ${0##*/} [-n] [-d destination] [-p pubkey] [-r release]"
+	print -- "       [-S sets] [-s sets-directory] [-u sets-url]"
 	exit "$1"
 }
 
@@ -69,46 +69,75 @@ listed() {
 CHECK=false
 INTERACTIVE=false
 REMOTE=false
+DEST=
 PUBKEY=
 RELEASE=
 SETS=base
+SETS_DIR=
+SETS_URL=
 ARCH=$(machine)
+DEFAULT_URL=https://ftp.iabsd.fr/pub/IABSD/snapshots/$ARCH
 
-while getopts hnp:r:s: opt; do
+while getopts d:hnp:r:s:S:u: opt; do
 	case $opt in
+	d)	DEST=$OPTARG
+		[[ -n $DEST ]] || err "invalid destination";;
 	h)	usage 0;;
 	n)	CHECK=true;;
 	p)	PUBKEY=$OPTARG;;
 	r)	RELEASE=$OPTARG;;
-	s)	SETS=$OPTARG;;
+	s)	SETS_DIR=$OPTARG
+		[[ -n $SETS_DIR && $SETS_DIR != *://* ]] || err "-s requires a local sets directory";;
+	S)	SETS=$OPTARG;;
+	u)	SETS_URL=$OPTARG
+		[[ -n $SETS_URL ]] || err "-u requires an HTTP(S) URL";;
 	*)	usage 1;;
 	esac
 done
 shift $((OPTIND - 1))
 
-case $# in
-0)	INTERACTIVE=true
+[[ $# == 0 ]] || usage 1
+if [[ -z $DEST ]]; then
+	INTERACTIVE=true
 	print -- "Welcome to the IABSD/$ARCH chroot installation program."
-	ask "Sets directory or URL" "https://ftp.iabsd.fr/pub/IABSD/snapshots/$ARCH"
-	SOURCE=$REPLY
+	if [[ -z $SETS_DIR && -z $SETS_URL ]]; then
+		ask "Sets directory or URL" "$DEFAULT_URL"
+		case $REPLY in
+		*://*) SETS_URL=$REPLY;;
+		*) SETS_DIR=$REPLY;;
+		esac
+	fi
 	ask "Destination directory" "$PWD/chroot"
 	DEST=$REPLY
 	ask "Sets (base comp man game xbase xshare xfont xserv)" "$SETS"
-	SETS=$REPLY;;
-2)	SOURCE=$1
-	DEST=$2;;
-*)	usage 1;;
-esac
+	SETS=$REPLY
+fi
 
 $CHECK || [[ $(id -u) == 0 ]] || err "need root privileges (or -n to verify)"
-case $SOURCE in
-http://*|https://*)
+[[ -n $SETS_DIR || -n $SETS_URL ]] || SETS_URL=$DEFAULT_URL
+if [[ -n $SETS_URL ]]; then
 	REMOTE=true
-	[[ $SOURCE != *[\?\#]* ]] || err "source URL must not contain a query or fragment"
-	while [[ $SOURCE == */ ]]; do SOURCE=${SOURCE%/}; done;;
-*://*)	err "use an HTTP(S) URL or a local sets directory";;
-*)	SOURCE=$(cd -P -- "$SOURCE" && pwd) || err "cannot open sets directory";;
-esac
+	case $SETS_URL in
+	http://*|https://*) ;;
+	*) err "-u requires an HTTP(S) URL";;
+	esac
+	[[ $SETS_URL != *[\?\#]* ]] || err "source URL must not contain a query or fragment"
+	while [[ $SETS_URL == */ ]]; do SETS_URL=${SETS_URL%/}; done
+	SOURCE=$SETS_URL
+fi
+if [[ -n $SETS_DIR ]]; then
+	while [[ $SETS_DIR == */ && $SETS_DIR != / ]]; do SETS_DIR=${SETS_DIR%/}; done
+	[[ $SETS_DIR == /* ]] || SETS_DIR=$PWD/$SETS_DIR
+	if [[ -d $SETS_DIR ]]; then
+		SETS_DIR=$(cd -P -- "$SETS_DIR" && pwd) || err "cannot open sets directory"
+	elif $REMOTE && [[ ! -e $SETS_DIR && ! -L $SETS_DIR ]]; then
+		_parent=$(cd -P -- "${SETS_DIR%/*}" && pwd) || err "sets directory parent must exist"
+		SETS_DIR=${_parent%/}/${SETS_DIR##*/}
+	else
+		err "cannot open sets directory"
+	fi
+	$REMOTE || SOURCE=$SETS_DIR
+fi
 [[ -z $PUBKEY ]] || PUBKEY=$(realpath "$PUBKEY") || err "cannot locate public key"
 
 # Resolve the existing parent, but reject a symlink at the destination.
@@ -120,6 +149,11 @@ check_destination
 PARENT=$(cd -P -- "${DEST%/*}" && pwd) || err "destination parent must exist"
 DEST=${PARENT%/}/${DEST##*/}
 check_destination
+if $REMOTE && [[ -n $SETS_DIR ]]; then
+	case $SETS_DIR in
+	"$DEST"|"$DEST"/*) err "sets directory must be outside the destination";;
+	esac
+fi
 
 if [[ -n $RELEASE ]]; then
 	[[ $RELEASE == +([0-9]).[0-9] ]] || err "invalid release: $RELEASE"
@@ -207,6 +241,18 @@ for _file; do
 		    err "xbase set is missing var/sysmerge/xetc.tgz";;
 	esac
 done
+
+if $REMOTE && [[ -n $SETS_DIR ]]; then
+	mkdir -p -- "$SETS_DIR"
+	(
+		set -- "$@" "INSTALL.$ARCH" SHA256 SHA256.sig
+		[[ ! -f $WORK/BUILDINFO ]] || set -- "$@" BUILDINFO
+		for _file; do
+			install -m 644 "$WORK/$_file" "$SETS_DIR"
+		done
+	)
+	print -r -- "Sets saved to: $SETS_DIR"
+fi
 
 if $CHECK; then
 	print -- "Sets verified. Destination has not been changed."
