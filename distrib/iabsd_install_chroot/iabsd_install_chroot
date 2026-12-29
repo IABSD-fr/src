@@ -27,7 +27,7 @@ err() {
 
 usage() {
 	print -- "usage: ${0##*/} [-n] [-p pubkey] [-r release] [-s sets]"
-	print -- "       [sets-directory destination]"
+	print -- "       [sets-directory-or-url destination]"
 	exit "$1"
 }
 
@@ -47,8 +47,28 @@ check_destination() {
 	fi
 }
 
+fetch() {
+	local _file=$1
+	if $REMOTE; then
+		print -r -- "Downloading $_file..."
+		ftp -V -o "$WORK/$_file" "$SOURCE/$_file" ||
+		    err "download failed: $_file"
+	else
+		[[ -f $SOURCE/$_file ]] || err "missing $_file in sets directory"
+		cp "$SOURCE/$_file" "$WORK/$_file"
+	fi
+}
+
+listed() {
+	awk -v file="$1" '
+	    $1 == "SHA256" && $2 == "(" file ")" && $3 == "=" { found = 1 }
+	    END { exit !found }
+	' "$WORK/SHA256"
+}
+
 CHECK=false
 INTERACTIVE=false
+REMOTE=false
 PUBKEY=
 RELEASE=
 SETS=base
@@ -69,7 +89,7 @@ shift $((OPTIND - 1))
 case $# in
 0)	INTERACTIVE=true
 	print -- "Welcome to the IABSD/$ARCH chroot installation program."
-	ask "Directory containing the installation sets" /home/release
+	ask "Sets directory or URL" "https://ftp.iabsd.fr/pub/IABSD/snapshots/$ARCH"
 	SOURCE=$REPLY
 	ask "Destination directory" "$PWD/chroot"
 	DEST=$REPLY
@@ -81,7 +101,14 @@ case $# in
 esac
 
 $CHECK || [[ $(id -u) == 0 ]] || err "need root privileges (or -n to verify)"
-SOURCE=$(cd -P -- "$SOURCE" && pwd) || err "cannot open sets directory"
+case $SOURCE in
+http://*|https://*)
+	REMOTE=true
+	[[ $SOURCE != *[\?\#]* ]] || err "source URL must not contain a query or fragment"
+	while [[ $SOURCE == */ ]]; do SOURCE=${SOURCE%/}; done;;
+*://*)	err "use an HTTP(S) URL or a local sets directory";;
+*)	SOURCE=$(cd -P -- "$SOURCE" && pwd) || err "cannot open sets directory";;
+esac
 [[ -z $PUBKEY ]] || PUBKEY=$(realpath "$PUBKEY") || err "cannot locate public key"
 
 # Resolve the existing parent, but reject a symlink at the destination.
@@ -94,11 +121,10 @@ PARENT=$(cd -P -- "${DEST%/*}" && pwd) || err "destination parent must exist"
 DEST=${PARENT%/}/${DEST##*/}
 check_destination
 
-# Derive the release from the sets, not from the running kernel's version.
 if [[ -n $RELEASE ]]; then
 	[[ $RELEASE == +([0-9]).[0-9] ]] || err "invalid release: $RELEASE"
 	VERSION=${RELEASE%.*}${RELEASE#*.}
-else
+elif ! $REMOTE; then
 	set -- "$SOURCE"/base+([0-9]).tgz
 	[[ $# == 1 && -f $1 ]] || err "specify -r when there is not exactly one base set"
 	VERSION=${1##*/base}
@@ -115,7 +141,26 @@ for _set in $SETS; do
 done
 [[ $WANTED == *' base '* ]] || err "the base set is required"
 
-# Canonical extraction order, as in install.sub. Collapse duplicate names.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/iabsd_install_chroot.XXXXXXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+trap 'exit 1' HUP INT TERM
+
+fetch SHA256.sig
+if [[ -n $PUBKEY ]]; then
+	signify -Ve -p "$PUBKEY" -x "$WORK/SHA256.sig" -m "$WORK/SHA256" ||
+	    err "set verification failed (SHA256.sig)"
+else
+	signify -Ve -t base -x "$WORK/SHA256.sig" -m "$WORK/SHA256" ||
+	    err "set verification failed (SHA256.sig)"
+fi
+
+if $REMOTE && [[ -z $RELEASE ]]; then
+	set -- $(sed -nE 's/^SHA256 \(base([0-9]+)\.tgz\) = [[:xdigit:]]{64}$/\1/p' \
+	    "$WORK/SHA256")
+	[[ $# == 1 ]] || err "specify -r when the signed list does not contain exactly one base set"
+	VERSION=$1
+fi
+
 set --
 for _set in base comp man game xbase xshare xfont xserv; do
 	case $WANTED in
@@ -123,9 +168,8 @@ for _set in base comp man game xbase xshare xfont xserv; do
 	esac
 done
 
-[[ -f $SOURCE/INSTALL.$ARCH ]] || err "missing INSTALL.$ARCH in sets directory"
-for _file in SHA256.sig "$@"; do
-	[[ -f $SOURCE/$_file ]] || err "missing $_file in sets directory"
+for _file in "INSTALL.$ARCH" "$@"; do
+	listed "$_file" || err "missing $_file in signed checksum list"
 done
 
 print -r -- "Architecture: $ARCH"
@@ -136,17 +180,11 @@ if $INTERACTIVE && ! $CHECK; then
 	[[ $REPLY == yes ]] || exit 0
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/iabsd_install_chroot.XXXXXXXXXX")
-trap 'rm -rf -- "$WORK"' EXIT
-trap 'exit 1' HUP INT TERM
-
-# Extract the same private copies that were verified, even if the source
-# directory changes during installation.
-for _file in SHA256.sig INSTALL.$ARCH "$@"; do
-	cp "$SOURCE/$_file" "$WORK/$_file"
+for _file in "INSTALL.$ARCH" "$@"; do
+	fetch "$_file"
 done
-if [[ -f $SOURCE/BUILDINFO ]]; then
-	cp "$SOURCE/BUILDINFO" "$WORK/BUILDINFO"
+if { $REMOTE && listed BUILDINFO; } || { ! $REMOTE && [[ -f $SOURCE/BUILDINFO ]]; }; then
+	fetch BUILDINFO
 fi
 (
 	cd "$WORK"
@@ -199,7 +237,7 @@ pwd_mkdb -p -d "$DEST/etc" "$DEST/etc/master.passwd"
 [[ -c $DEST/dev/null && -c $DEST/dev/random && -c $DEST/dev/ptm ]] ||
 	err "could not create the chroot device nodes"
 [[ ! -f /etc/resolv.conf ]] || cp /etc/resolv.conf "$DEST/etc/resolv.conf"
-sed '1,2d' "$WORK/SHA256.sig" >"$DEST/var/db/installed.SHA256"
+cp "$WORK/SHA256" "$DEST/var/db/installed.SHA256"
 [[ ! -f $WORK/BUILDINFO ]] || cp "$WORK/BUILDINFO" "$DEST/var/db/installed.BUILDINFO"
 set --
 for _dir in /usr/local/lib /usr/X11R6/lib; do

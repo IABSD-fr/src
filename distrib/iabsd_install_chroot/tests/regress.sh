@@ -17,8 +17,16 @@
 set -eu
 set -o pipefail
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+unset http_proxy https_proxy ftp_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY
 
-if [[ $(id -u) != 0 ]]; then
+DOWNLOADS_ONLY=false
+case ${2:-all} in
+all) ;;
+downloads) DOWNLOADS_ONLY=true;;
+*) print -u2 "usage: $0 project-directory [all|downloads]"; exit 1;;
+esac
+
+if ! $DOWNLOADS_ONLY && [[ $(id -u) != 0 ]]; then
 	print -u2 'regress.sh: root is required to run all regression tests'
 	exit 1
 fi
@@ -26,7 +34,15 @@ fi
 PROJECT=$(cd "$1" && pwd)
 PROG=$PROJECT/iabsd_install_chroot
 WORK=$(mktemp -d /tmp/iabsd_install_chroot-test.XXXXXXXXXX)
-trap 'rm -rf -- "$WORK"' EXIT
+HTTP_PID=
+cleanup() {
+	if [[ -n $HTTP_PID ]]; then
+		kill "$HTTP_PID" 2>/dev/null || true
+		wait "$HTTP_PID" 2>/dev/null || true
+	fi
+	rm -rf -- "$WORK"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 SOURCE=$WORK/sets
 DEST=$WORK/target
@@ -61,6 +77,97 @@ sign_sets() (
 	signify -S -e -s "$WORK/test-base.sec" -m SHA256 -x SHA256.sig
 )
 
+http_verify() {
+	/bin/ksh "$PROG" -n -p "$PUBKEY" "$@" "$HTTP_URL" "$DEST"
+}
+
+requests_are() {
+	printf '%s\n' "$@" >"$WORK/expected-requests"
+	cmp "$WORK/expected-requests" "$WORK/requests" || fail 'HTTP request sequence'
+}
+
+download_tests() {
+	local _tries=0
+	perl "$PROJECT/tests/httpd.pl" "$SOURCE" "$WORK/port" "$WORK/requests" \
+	    >"$WORK/httpd.log" 2>&1 &
+	HTTP_PID=$!
+	while [[ ! -s $WORK/port ]]; do
+		if ! kill -0 "$HTTP_PID" 2>/dev/null || (( _tries >= 10 )); then
+			cat "$WORK/httpd.log"
+			fail 'HTTP fixture server did not start'
+		fi
+		_tries=$((_tries + 1))
+		sleep 1
+	done
+	HTTP_URL=http://127.0.0.1:$(cat "$WORK/port")/sets
+
+	http_verify >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP verification'; }
+	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz BUILDINFO
+	[[ ! -e $DEST ]] || fail 'HTTP verification created the destination'
+	print 'ok: HTTP downloads signed metadata before the selected base set'
+
+	: >"$WORK/requests"
+	http_verify -r 0.1 -s 'xbase man base' >"$WORK/log" 2>&1 || {
+		cat "$WORK/log"; fail 'HTTP optional sets';
+	}
+	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz man01.tgz xbase01.tgz BUILDINFO
+	print 'ok: HTTP optional sets and explicit release'
+
+	: >"$WORK/requests"
+	reject 'missing comp01.tgz in signed checksum list' http_verify -s 'base comp'
+	requests_are SHA256.sig
+
+	cp "$SOURCE/SHA256.sig" "$WORK/signature.original"
+	print corrupt >>"$SOURCE/SHA256.sig"
+	: >"$WORK/requests"
+	reject 'set verification failed (SHA256.sig)' http_verify
+	requests_are SHA256.sig
+	cp "$WORK/signature.original" "$SOURCE/SHA256.sig"
+	print 'ok: invalid signatures stop before archive downloads'
+
+	print corrupt >>"$SOURCE/base01.tgz"
+	reject 'set verification failed' http_verify
+	[[ ! -e $DEST ]] || fail 'corrupt HTTP set wrote the destination'
+	cp "$WORK/base.original" "$SOURCE/base01.tgz"
+
+	mv "$SOURCE/BUILDINFO" "$WORK/BUILDINFO.original"
+	reject 'download failed: BUILDINFO' http_verify
+	mv "$WORK/BUILDINFO.original" "$SOURCE/BUILDINFO"
+
+	grep -vF "SHA256 (INSTALL.$ARCH) = " "$SOURCE/SHA256" >"$WORK/manifest"
+	signify -S -e -s "$WORK/test-base.sec" -m "$WORK/manifest" -x "$SOURCE/SHA256.sig"
+	: >"$WORK/requests"
+	reject "missing INSTALL.$ARCH in signed checksum list" http_verify
+	requests_are SHA256.sig
+	sign_sets
+
+	grep -vF 'SHA256 (BUILDINFO) = ' "$SOURCE/SHA256" >"$WORK/manifest"
+	signify -S -e -s "$WORK/test-base.sec" -m "$WORK/manifest" -x "$SOURCE/SHA256.sig"
+	: >"$WORK/requests"
+	http_verify >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP without BUILDINFO'; }
+	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz
+	sign_sets
+	print 'ok: optional remote BUILDINFO follows the signed manifest'
+
+	cp "$SOURCE/base01.tgz" "$SOURCE/base02.tgz"
+	(cd "$SOURCE"; sha256 base02.tgz) >>"$SOURCE/SHA256"
+	signify -S -e -s "$WORK/test-base.sec" -m "$SOURCE/SHA256" -x "$SOURCE/SHA256.sig"
+	: >"$WORK/requests"
+	reject 'specify -r' http_verify
+	requests_are SHA256.sig
+	http_verify -r 0.1 >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP release selection'; }
+	rm "$SOURCE/base02.tgz"
+	sign_sets
+	print 'ok: HTTP ambiguous releases require explicit selection'
+
+	reject 'download failed: SHA256.sig' /bin/ksh "$PROG" -n -p "$PUBKEY" \
+	    "${HTTP_URL%/sets}/missing" "$DEST"
+	reject 'download failed: base01.tgz' /bin/ksh "$PROG" -n -p "$PUBKEY" \
+	    "${HTTP_URL%/sets}/truncated" "$DEST"
+	[[ ! -e $DEST ]] || fail 'failed HTTP transfer wrote the destination'
+	print 'ok: missing and interrupted downloads leave the destination untouched'
+}
+
 mkdir -p "$SOURCE" "$WORK/base/bin" "$WORK/base/sbin" \
     "$WORK/base/dev" "$WORK/base/usr/lib" "$WORK/base/var/sysmerge" \
     "$WORK/config/etc" "$WORK/config/root" \
@@ -86,6 +193,12 @@ print 'chroot regression fixture' >"$SOURCE/BUILDINFO"
 signify -G -n -p "$PUBKEY" -s "$WORK/test-base.sec"
 sign_sets
 cp "$SOURCE/base01.tgz" "$WORK/base.original"
+
+download_tests
+if $DOWNLOADS_ONLY; then
+	print 'All download regression tests passed.'
+	exit 0
+fi
 
 verify >"$WORK/log"
 [[ ! -e $DEST ]] || fail 'verification created the destination'
@@ -188,11 +301,11 @@ chroot "$DEST" /bin/ksh -c '[[ $(</etc/chroot-test) == fixture ]]' ||
 print 'ok: extraction, configuration, metadata, device nodes, and real chroot'
 
 mkdir "$WORK/base only"
-/bin/ksh "$PROG" -p "$PUBKEY" "$SOURCE" "$WORK/base only" \
+/bin/ksh "$PROG" -p "$PUBKEY" "$HTTP_URL" "$WORK/base only" \
     >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'base-only install'; }
 [[ ! -e $WORK/'base only'/etc/X11 ]] || fail 'unselected xbase installed'
 [[ ! -e $WORK/'base only'/usr/share/man/chroot-test ]] || fail 'unselected man installed'
 chroot "$WORK/base only" /bin/ksh -c '[[ -r /etc/passwd ]]' ||
     fail 'base-only chroot shell cannot read the password file'
-print 'ok: base-only installation into an existing empty directory'
+print 'ok: downloaded base-only installation into an existing empty directory'
 print 'All regression tests passed.'
