@@ -48,6 +48,7 @@ SOURCE=$WORK/sets
 DEST=$WORK/target
 PUBKEY=$WORK/test-base.pub
 ARCH=$(machine)
+SET_FILES='base01.tgz comp01.tgz man01.tgz game01.tgz xbase01.tgz xshare01.tgz xfont01.tgz xserv01.tgz'
 
 fail() {
 	print -u2 -r -- "FAIL: $*"
@@ -73,7 +74,7 @@ reject() {
 
 sign_sets() (
 	cd "$SOURCE"
-	sha256 "INSTALL.$ARCH" BUILDINFO base01.tgz man01.tgz xbase01.tgz >SHA256
+	sha256 "INSTALL.$ARCH" BUILDINFO $SET_FILES >SHA256
 	signify -S -e -s "$WORK/test-base.sec" -m SHA256 -x SHA256.sig
 )
 
@@ -102,20 +103,20 @@ download_tests() {
 	HTTP_URL=http://127.0.0.1:$(cat "$WORK/port")/sets
 
 	http_verify >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP verification'; }
-	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz BUILDINFO
+	requests_are SHA256.sig "INSTALL.$ARCH" $SET_FILES BUILDINFO
 	[[ ! -e $DEST ]] || fail 'HTTP verification created the destination'
-	print 'ok: HTTP downloads signed metadata before the selected base set'
+	print 'ok: HTTP downloads signed metadata before all default sets'
 
-	http_verify -s "$WORK/downloaded sets" >"$WORK/log" 2>&1 || {
+	http_verify -S base -s "$WORK/downloaded sets" >"$WORK/log" 2>&1 || {
 		cat "$WORK/log"; fail 'HTTP download directory';
 	}
 	for _file in SHA256.sig SHA256 "INSTALL.$ARCH" base01.tgz BUILDINFO; do
 		cmp "$SOURCE/$_file" "$WORK/downloaded sets/$_file" || fail "saved $_file"
 	done
 	[[ ! -e $WORK/'downloaded sets'/man01.tgz ]] || fail 'saved unselected set'
-	/bin/ksh "$PROG" -n -p "$PUBKEY" -s "$WORK/downloaded sets" -d "$DEST" \
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -S base -s "$WORK/downloaded sets" -d "$DEST" \
 	    >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'offline reuse of downloaded sets'; }
-	/bin/ksh "$PROG" -n -p "$PUBKEY" -s "$WORK/downloaded sets" -u "$HTTP_URL" -d "$DEST" \
+	/bin/ksh "$PROG" -n -p "$PUBKEY" -S base -s "$WORK/downloaded sets" -u "$HTTP_URL" -d "$DEST" \
 	    >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'source option order'; }
 	[[ ! -e $DEST ]] || fail 'saving downloads created the destination'
 	print 'ok: combined source options save verified sets for offline reuse'
@@ -129,9 +130,12 @@ download_tests() {
 	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz man01.tgz xbase01.tgz BUILDINFO
 	print 'ok: HTTP optional sets and explicit release'
 
+	grep -vF 'SHA256 (comp01.tgz) = ' "$SOURCE/SHA256" >"$WORK/manifest"
+	signify -S -e -s "$WORK/test-base.sec" -m "$WORK/manifest" -x "$SOURCE/SHA256.sig"
 	: >"$WORK/requests"
-	reject 'missing comp01.tgz in signed checksum list' http_verify -S 'base comp'
+	reject 'missing comp01.tgz in signed checksum list' http_verify
 	requests_are SHA256.sig
+	sign_sets
 
 	cp "$SOURCE/SHA256.sig" "$WORK/signature.original"
 	print corrupt >>"$SOURCE/SHA256.sig"
@@ -163,7 +167,7 @@ download_tests() {
 	signify -S -e -s "$WORK/test-base.sec" -m "$WORK/manifest" -x "$SOURCE/SHA256.sig"
 	: >"$WORK/requests"
 	http_verify >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP without BUILDINFO'; }
-	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz
+	requests_are SHA256.sig "INSTALL.$ARCH" $SET_FILES
 	sign_sets
 	print 'ok: optional remote BUILDINFO follows the signed manifest'
 
@@ -206,6 +210,11 @@ tar -czf "$WORK/xbase/var/sysmerge/xetc.tgz" -C "$WORK/xconfig" .
 tar -czf "$SOURCE/base01.tgz" -C "$WORK/base" .
 tar -czf "$SOURCE/xbase01.tgz" -C "$WORK/xbase" .
 tar -czf "$SOURCE/man01.tgz" -C "$WORK/man" .
+for _set in comp game xshare xfont xserv; do
+	mkdir -p "$WORK/$_set/usr/share/chroot-test"
+	print -r -- "$_set" >"$WORK/$_set/usr/share/chroot-test/$_set"
+	tar -czf "$SOURCE/${_set}01.tgz" -C "$WORK/$_set" .
+done
 print -r -- "Test sets for $ARCH" >"$SOURCE/INSTALL.$ARCH"
 print 'chroot regression fixture' >"$SOURCE/BUILDINFO"
 signify -G -n -p "$PUBKEY" -s "$WORK/test-base.sec"
@@ -225,12 +234,13 @@ reject '-s requires a local sets directory' /bin/ksh "$PROG" -n \
     -s https://example.invalid/sets -d "$DEST"
 verify >"$WORK/log"
 [[ ! -e $DEST ]] || fail 'verification created the destination'
-grep -qx 'Sets: base01.tgz' "$WORK/log" || fail 'base was not the default'
-print 'ok: local source and destination options'
+grep -Fqx "Sets: $SET_FILES" "$WORK/log" || fail 'all sets were not selected by default'
+print 'ok: local source and destination options default to all sets'
 
-printf '%s\n' "$DEST" base |
+printf '%s\n' "$DEST" '' |
     /bin/ksh "$PROG" -n -p "$PUBKEY" -s "$SOURCE" >"$WORK/log"
 grep -q 'Sets verified.' "$WORK/log" || fail 'interactive destination with source option'
+grep -Fqx "Sets: $SET_FILES" "$WORK/log" || fail 'interactive default sets'
 [[ ! -e $DEST ]] || fail 'interactive verification wrote target'
 print 'ok: source option with interactive destination'
 
@@ -311,11 +321,14 @@ sign_sets
 # The unsigned SHA256 must not override the authenticated checksum list.
 cp "$SOURCE/SHA256" "$WORK/signed-checksums"
 print untrusted >"$SOURCE/SHA256"
-/bin/ksh "$PROG" -p "$PUBKEY" -S 'xbase man base' \
+/bin/ksh "$PROG" -p "$PUBKEY" \
     -s "$SOURCE" -d "$DEST" >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail install; }
 [[ $(cat "$DEST/etc/chroot-test") == fixture ]] || fail 'etc.tgz extraction'
 [[ $(cat "$DEST/etc/X11/chroot-test") == xfixture ]] || fail 'xetc.tgz extraction'
 [[ -f $DEST/usr/share/man/chroot-test ]] || fail 'optional set extraction'
+for _set in comp game xshare xfont xserv; do
+	[[ $(cat "$DEST/usr/share/chroot-test/$_set") == "$_set" ]] || fail "$_set extraction"
+done
 [[ -s $DEST/etc/pwd.db && -s $DEST/etc/spwd.db ]] || fail 'password databases'
 _mode=$(stat -f %OMp%03OLp "$DEST/etc/master.passwd")
 [[ $_mode == 0600 ]] || fail "password mode: expected 0600, got $_mode"
@@ -332,10 +345,10 @@ cmp "$SOURCE/BUILDINFO" "$DEST/var/db/installed.BUILDINFO" ||
     fail 'resolver configuration'
 chroot "$DEST" /bin/ksh -c '[[ $(</etc/chroot-test) == fixture ]]' ||
     fail 'chroot shell cannot read the installed fixture'
-print 'ok: extraction, configuration, metadata, device nodes, and real chroot'
+print 'ok: all default sets, configuration, metadata, device nodes, and real chroot'
 
 mkdir "$WORK/base only"
-/bin/ksh "$PROG" -p "$PUBKEY" -s "$WORK/install sets" -u "$HTTP_URL" -d "$WORK/base only" \
+/bin/ksh "$PROG" -p "$PUBKEY" -S base -s "$WORK/install sets" -u "$HTTP_URL" -d "$WORK/base only" \
     >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'base-only install'; }
 [[ ! -e $WORK/'base only'/etc/X11 ]] || fail 'unselected xbase installed'
 [[ ! -e $WORK/'base only'/usr/share/man/chroot-test ]] || fail 'unselected man installed'

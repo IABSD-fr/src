@@ -72,7 +72,7 @@ REMOTE=false
 DEST=
 PUBKEY=
 RELEASE=
-SETS=base
+SETS='base comp man game xbase xshare xfont xserv'
 SETS_DIR=
 SETS_URL=
 ARCH=$(machine)
@@ -107,7 +107,7 @@ if [[ -z $DEST ]]; then
 		*) SETS_DIR=$REPLY;;
 		esac
 	fi
-	ask "Destination directory" "$PWD/chroot"
+	ask "Destination directory" /mnt
 	DEST=$REPLY
 	ask "Sets (base comp man game xbase xshare xfont xserv)" "$SETS"
 	SETS=$REPLY

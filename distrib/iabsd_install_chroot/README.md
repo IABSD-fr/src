@@ -13,7 +13,8 @@ doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot -d /mnt
 
 `iabsd_install_chroot -d /mnt` uses the iabsd snapshot sets for the host
 architecture at `https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)`.
-Omit `-d` to run interactively. Positional arguments are not accepted:
+Omit `-d` to run interactively, with `/mnt` as the default destination.
+Positional arguments are not accepted:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot
@@ -62,11 +63,12 @@ signed manifest; local installations verify and retain it when present.
 The destination must be new or empty, and its parent must exist. The release
 is inferred from `baseXX.tgz` in the local directory or authenticated remote
 manifest; use `-r 0.1`, for example, when the source has several releases.
-Only `base` is selected by default. Use `-S` to choose which sets to install:
+All sets are selected by default: `base comp man game xbase xshare xfont xserv`.
+Use `-S` to select a subset, for example a base-only installation:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
-    -S 'base comp man xbase xshare xfont xserv' \
+    -S base \
     -s /path/to/sets -d /path/to/chroot
 ```
 
