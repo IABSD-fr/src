@@ -1876,14 +1876,15 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 	journal->j_checkpoint.sequence = tx->jt_sequence;
 	journal->j_checkpoint.total = total;
 	mtx_leave(&journal->j_lock);
-	while ((metadata = TAILQ_FIRST(&tx->jt_metadata)) != NULL) {
+	/*
+	 * Keep the immutable records searchable until the durable checkpoint
+	 * removes the transaction from the committed queue under j_lock.
+	 * Readers can then copy snapshots without waiting for home-block I/O.
+	 * transaction_free() releases them after the commit slot is cleared.
+	 */
+	TAILQ_FOREACH(metadata, &tx->jt_metadata, jm_entry) {
 		if (ext4fs_journal_metadata_revoked(tx,
 		    metadata->jm_fsblock)) {
-			ext4fs_journal_update_reset(metadata);
-			ext4fs_journal_metadata_remove(tx, metadata);
-			free(metadata->jm_snapshot, M_UFSMNT,
-			    metadata->jm_snapshot_size);
-			free(metadata, M_UFSMNT, sizeof(*metadata));
 			mtx_enter(&journal->j_lock);
 			journal->j_checkpoint.skipped++;
 			mtx_leave(&journal->j_lock);
@@ -1899,17 +1900,10 @@ ext4fs_journal_checkpoint (struct ext4fs_journal *journal,
 		bp->b_lblkno = bp->b_blkno;
 		memcpy(bp->b_data, metadata->jm_snapshot,
 		    metadata->jm_snapshot_size);
-		ext4fs_journal_update_reset(metadata);
-		ext4fs_journal_metadata_remove(tx, metadata);
-		free(metadata->jm_snapshot, M_UFSMNT,
-		    metadata->jm_snapshot_size);
-		metadata->jm_snapshot = NULL;
-		metadata->jm_snapshot_size = 0;
 		mtx_enter(&journal->j_lock);
 		journal->j_checkpoint.phase = "write submission";
 		mtx_leave(&journal->j_lock);
 		ext4fs_journal_io_submit_raw(&batch, ump->um_devvp, bp);
-		free(metadata, M_UFSMNT, sizeof(*metadata));
 	}
 	mtx_enter(&journal->j_lock);
 	journal->j_checkpoint.phase = "write completion";
@@ -3017,17 +3011,26 @@ ext4fs_journal_read_metadata (struct mount *mp, struct vnode *devvp,
 			data = metadata->jm_buf->b_data;
 		}
 		committing = journal->j_committing;
+		/*
+		 * A new commit may not be queued yet, but a checkpoint-only
+		 * commit can point at the oldest queued entry.  Do not let that
+		 * older slot shadow a newer snapshot or revoke in the queue.
+		 * CHECKPOINTING entries are searched newest-first below; DONE
+		 * entries have already been superseded by durable home blocks.
+		 */
+		tx = TAILQ_LAST(&journal->j_committed,
+		    ext4fs_journal_transaction_head);
+		if (committing != NULL && tx != NULL &&
+		    ext4fs_journal_state_sequence_before(
+		    committing->jt_sequence, tx->jt_sequence))
+			committing = NULL;
 		if (data == NULL && revoke == NULL &&
-		    committing != NULL && committing->jt_state ==
-		    EXT4FS_JOURNAL_TRANSACTION_CHECKPOINTING) {
-			/* Checkpoint removes records outside j_lock. */
-			ext4fs_journal_wait_committing(journal,
-			    "e4jread");
-			mtx_leave(&journal->j_lock);
-			continue;
-		}
-		if (data == NULL && revoke == NULL &&
-		    committing != NULL) {
+		    committing != NULL && (committing->jt_state ==
+		    EXT4FS_JOURNAL_TRANSACTION_COMMITTING ||
+		    committing->jt_state ==
+		    EXT4FS_JOURNAL_TRANSACTION_FROZEN ||
+		    committing->jt_state ==
+		    EXT4FS_JOURNAL_TRANSACTION_COMMITTED)) {
 			metadata = ext4fs_journal_metadata_block_find(
 			    committing, fsblock);
 			revoke = ext4fs_journal_revoke_block_find(
@@ -3063,8 +3066,6 @@ ext4fs_journal_read_metadata (struct mount *mp, struct vnode *devvp,
 		if (data == NULL && revoke == NULL) {
 			TAILQ_FOREACH_REVERSE(tx, &journal->j_committed,
 			    ext4fs_journal_transaction_head, jt_entry) {
-				if (tx == committing)
-					continue;
 				metadata =
 				    ext4fs_journal_metadata_block_find(tx,
 				    fsblock);
@@ -3078,8 +3079,10 @@ ext4fs_journal_read_metadata (struct mount *mp, struct vnode *devvp,
 				goto out;
 			}
 			if (metadata != NULL) {
-				if (tx == NULL || tx->jt_state !=
-				    EXT4FS_JOURNAL_TRANSACTION_COMMITTED ||
+				if (tx == NULL || (tx->jt_state !=
+				    EXT4FS_JOURNAL_TRANSACTION_COMMITTED &&
+				    tx->jt_state !=
+				    EXT4FS_JOURNAL_TRANSACTION_CHECKPOINTING) ||
 				    metadata->jm_snapshot == NULL ||
 				    metadata->jm_snapshot_size !=
 				    journal->j_blocksize ||
