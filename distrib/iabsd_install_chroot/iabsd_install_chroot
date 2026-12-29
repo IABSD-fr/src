@@ -1,0 +1,212 @@
+#!/bin/ksh
+#
+# Copyright (c) 2026 kmx.io <contact@kmx.io>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+# Install release sets into a directory using native base-system tools.
+set -e
+set -o pipefail
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+umask 022
+
+err() {
+	print -u2 -r -- "${0##*/}: $*"
+	exit 1
+}
+
+usage() {
+	print -- "usage: ${0##*/} [-n] [-p pubkey] [-r release] [-s sets]"
+	print -- "       [sets-directory destination]"
+	exit "$1"
+}
+
+ask() {
+	print -n -r -- "$1${2:+ [$2]}: "
+	IFS= read -r REPLY || err "end of input"
+	REPLY=${REPLY:-$2}
+}
+
+check_destination() {
+	[[ ! -L $DEST ]] || err "destination must not be a symbolic link"
+	if [[ -e $DEST ]]; then
+		[[ -d $DEST ]] || err "destination is not a directory"
+		local _entries
+		_entries=$(ls -A "$DEST") || err "cannot read destination"
+		[[ -z $_entries ]] || err "destination must be empty: $DEST"
+	fi
+}
+
+CHECK=false
+INTERACTIVE=false
+PUBKEY=
+RELEASE=
+SETS=base
+ARCH=$(machine)
+
+while getopts hnp:r:s: opt; do
+	case $opt in
+	h)	usage 0;;
+	n)	CHECK=true;;
+	p)	PUBKEY=$OPTARG;;
+	r)	RELEASE=$OPTARG;;
+	s)	SETS=$OPTARG;;
+	*)	usage 1;;
+	esac
+done
+shift $((OPTIND - 1))
+
+case $# in
+0)	INTERACTIVE=true
+	print -- "Welcome to the IABSD/$ARCH chroot installation program."
+	ask "Directory containing the installation sets" /home/release
+	SOURCE=$REPLY
+	ask "Destination directory" "$PWD/chroot"
+	DEST=$REPLY
+	ask "Sets (base comp man game xbase xshare xfont xserv)" "$SETS"
+	SETS=$REPLY;;
+2)	SOURCE=$1
+	DEST=$2;;
+*)	usage 1;;
+esac
+
+$CHECK || [[ $(id -u) == 0 ]] || err "need root privileges (or -n to verify)"
+SOURCE=$(cd -P -- "$SOURCE" && pwd) || err "cannot open sets directory"
+[[ -z $PUBKEY ]] || PUBKEY=$(realpath "$PUBKEY") || err "cannot locate public key"
+
+# Resolve the existing parent, but reject a symlink at the destination.
+while [[ $DEST == */ && $DEST != / ]]; do DEST=${DEST%/}; done
+[[ -n $DEST && $DEST != / && ${DEST##*/} != @(\.|\.\.) ]] ||
+	err "invalid destination"
+[[ $DEST == /* ]] || DEST=$PWD/$DEST
+check_destination
+PARENT=$(cd -P -- "${DEST%/*}" && pwd) || err "destination parent must exist"
+DEST=${PARENT%/}/${DEST##*/}
+check_destination
+
+# Derive the release from the sets, not from the running kernel's version.
+if [[ -n $RELEASE ]]; then
+	[[ $RELEASE == +([0-9]).[0-9] ]] || err "invalid release: $RELEASE"
+	VERSION=${RELEASE%.*}${RELEASE#*.}
+else
+	set -- "$SOURCE"/base+([0-9]).tgz
+	[[ $# == 1 && -f $1 ]] || err "specify -r when there is not exactly one base set"
+	VERSION=${1##*/base}
+	VERSION=${VERSION%.tgz}
+fi
+
+set -f
+WANTED=' '
+for _set in $SETS; do
+	case $_set in
+	base|comp|man|game|xbase|xshare|xfont|xserv) WANTED="$WANTED$_set ";;
+	*)	err "unknown set: $_set";;
+	esac
+done
+[[ $WANTED == *' base '* ]] || err "the base set is required"
+
+# Canonical extraction order, as in install.sub. Collapse duplicate names.
+set --
+for _set in base comp man game xbase xshare xfont xserv; do
+	case $WANTED in
+	*" $_set "*) set -- "$@" "$_set$VERSION.tgz";;
+	esac
+done
+
+[[ -f $SOURCE/INSTALL.$ARCH ]] || err "missing INSTALL.$ARCH in sets directory"
+for _file in SHA256.sig "$@"; do
+	[[ -f $SOURCE/$_file ]] || err "missing $_file in sets directory"
+done
+
+print -r -- "Architecture: $ARCH"
+print -r -- "Destination: $DEST"
+print -r -- "Sets: $*"
+if $INTERACTIVE && ! $CHECK; then
+	ask "Install into this directory? (yes/no)" no
+	[[ $REPLY == yes ]] || exit 0
+fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/iabsd_install_chroot.XXXXXXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Extract the same private copies that were verified, even if the source
+# directory changes during installation.
+for _file in SHA256.sig INSTALL.$ARCH "$@"; do
+	cp "$SOURCE/$_file" "$WORK/$_file"
+done
+if [[ -f $SOURCE/BUILDINFO ]]; then
+	cp "$SOURCE/BUILDINFO" "$WORK/BUILDINFO"
+fi
+(
+	cd "$WORK"
+	set -- "$@" "INSTALL.$ARCH"
+	[[ ! -f BUILDINFO ]] || set -- "$@" BUILDINFO
+	if [[ -n $PUBKEY ]]; then
+		signify -C -p "$PUBKEY" -x SHA256.sig "$@"
+	else
+		signify -C -t base -x SHA256.sig "$@"
+	fi
+) || err "set verification failed"
+
+# Check the set archives and required configuration payloads before writing.
+for _file; do
+	tar -tzf "$WORK/$_file" >"$WORK/contents"
+	case $_file in
+	base*)	grep -qxE '(\./)?var/sysmerge/etc.tgz' "$WORK/contents" ||
+		    err "base set is missing var/sysmerge/etc.tgz";;
+	xbase*) grep -qxE '(\./)?var/sysmerge/xetc.tgz' "$WORK/contents" ||
+		    err "xbase set is missing var/sysmerge/xetc.tgz";;
+	esac
+done
+
+if $CHECK; then
+	print -- "Sets verified. Destination has not been changed."
+	exit 0
+fi
+
+check_destination
+install -d -o root -g wheel -m 755 "$DEST"
+for _file; do
+	print -r -- "Installing $_file..."
+	tar -xzpef "$WORK/$_file" -C "$DEST"
+	# Fresh installations also need the configuration archived inside the
+	# base and xbase sets; extracting just baseXX.tgz is insufficient.
+	case $_file in
+	base*)	tar -xzpef "$DEST/var/sysmerge/etc.tgz" -C "$DEST";;
+	xbase*) tar -xzpef "$DEST/var/sysmerge/xetc.tgz" -C "$DEST";;
+	esac
+done
+
+print -- "Preparing the chroot..."
+install -d -m 755 "$DEST/var/db" "$DEST/var/run"
+install -d -m 1777 "$DEST/tmp"
+pwd_mkdb -p -d "$DEST/etc" "$DEST/etc/master.passwd"
+(
+	cd "$DEST/dev"
+	sh MAKEDEV std random pty0 ptm
+)
+[[ -c $DEST/dev/null && -c $DEST/dev/random && -c $DEST/dev/ptm ]] ||
+	err "could not create the chroot device nodes"
+[[ ! -f /etc/resolv.conf ]] || cp /etc/resolv.conf "$DEST/etc/resolv.conf"
+sed '1,2d' "$WORK/SHA256.sig" >"$DEST/var/db/installed.SHA256"
+[[ ! -f $WORK/BUILDINFO ]] || cp "$WORK/BUILDINFO" "$DEST/var/db/installed.BUILDINFO"
+set --
+for _dir in /usr/local/lib /usr/X11R6/lib; do
+	[[ ! -d $DEST$_dir ]] || set -- "$@" "$_dir"
+done
+chroot "$DEST" /sbin/ldconfig "$@"
+chroot "$DEST" /bin/ksh -c 'test -r /etc/passwd && test -r /etc/group'
+
+print -r -- "Installation complete: $DEST"
+print -- "The base system is ready for chroot(8)."
