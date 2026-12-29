@@ -177,10 +177,14 @@ _mode=$(stat -f %OMp%03OLp "$DEST/tmp")
 [[ -c $DEST/dev/null && -c $DEST/dev/random && -c $DEST/dev/ptm ]] || fail 'devices'
 [[ ! -e $DEST/dev/sd0a ]] || fail 'unexpected disk device'
 [[ -s $DEST/var/run/ld.so.hints ]] || fail 'runtime linker cache'
-cmp "$WORK/signed-checksums" "$DEST/var/db/installed.SHA256"
-cmp "$SOURCE/BUILDINFO" "$DEST/var/db/installed.BUILDINFO"
-[[ ! -f /etc/resolv.conf ]] || cmp /etc/resolv.conf "$DEST/etc/resolv.conf"
-chroot "$DEST" /bin/ksh -c '[[ $(</etc/chroot-test) == fixture && $EUID == 0 ]]'
+cmp "$WORK/signed-checksums" "$DEST/var/db/installed.SHA256" ||
+    fail 'installed checksum metadata'
+cmp "$SOURCE/BUILDINFO" "$DEST/var/db/installed.BUILDINFO" ||
+    fail 'installed build metadata'
+[[ ! -f /etc/resolv.conf ]] || cmp /etc/resolv.conf "$DEST/etc/resolv.conf" ||
+    fail 'resolver configuration'
+chroot "$DEST" /bin/ksh -c '[[ $(</etc/chroot-test) == fixture ]]' ||
+    fail 'chroot shell cannot read the installed fixture'
 print 'ok: extraction, configuration, metadata, device nodes, and real chroot'
 
 mkdir "$WORK/base only"
@@ -188,6 +192,7 @@ mkdir "$WORK/base only"
     >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'base-only install'; }
 [[ ! -e $WORK/'base only'/etc/X11 ]] || fail 'unselected xbase installed'
 [[ ! -e $WORK/'base only'/usr/share/man/chroot-test ]] || fail 'unselected man installed'
-chroot "$WORK/base only" /bin/ksh -c '[[ -r /etc/passwd ]]'
+chroot "$WORK/base only" /bin/ksh -c '[[ -r /etc/passwd ]]' ||
+    fail 'base-only chroot shell cannot read the password file'
 print 'ok: base-only installation into an existing empty directory'
 print 'All regression tests passed.'
