@@ -9,7 +9,7 @@
 .endif
 
 unix=		We run IABSD.
-OSMAJOR=	0
+OSMAJOR=	80
 OSMINOR=	1
 OSREV=		$(OSMAJOR).$(OSMINOR)
 OSrev=		$(OSMAJOR)$(OSMINOR)

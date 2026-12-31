@@ -24,7 +24,7 @@ Use `-u` to select an HTTP(S) sets URL:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
-    -p /usr/src/etc/signify/iabsd-01-base.pub \
+    -p /usr/src/etc/signify/iabsd-801-base.pub \
     -u "https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)" -d /path/to/chroot
 ```
 
@@ -33,7 +33,7 @@ architecture. Use `-s` without `-u` to install from a local sets directory:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
-    -p /usr/src/etc/signify/iabsd-01-base.pub \
+    -p /usr/src/etc/signify/iabsd-801-base.pub \
     -s /home/release -d /path/to/chroot
 ```
 
@@ -41,7 +41,7 @@ Use both options to download and save the verified sets before installation:
 
 ```sh
 doas /bin/ksh distrib/iabsd_install_chroot/iabsd_install_chroot \
-    -p /usr/src/etc/signify/iabsd-01-base.pub \
+    -p /usr/src/etc/signify/iabsd-801-base.pub \
     -s /home/release -u "https://ftp.iabsd.fr/pub/IABSD/snapshots/$(machine)" -d /mnt
 ```
 
@@ -62,7 +62,7 @@ signed manifest; local installations verify and retain it when present.
 
 The destination must be new or empty, and its parent must exist. The release
 is inferred from `baseXX.tgz` in the local directory or authenticated remote
-manifest; use `-r 0.1`, for example, when the source has several releases.
+manifest; use `-r 80.1`, for example, when the source has several releases.
 All sets are selected by default: `base comp man game xbase xshare xfont xserv`.
 Use `-S` to select a subset, for example a base-only installation:
 

@@ -45,7 +45,7 @@
 #define OpenBSD8_0 1		/* OpenBSD 8.0 */
 
 #define IABSD OpenBSD
-#define IABSD0_1 1
+#define IABSD80_1 1
 
 #include <sys/_null.h>
 

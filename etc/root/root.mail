@@ -3,7 +3,7 @@ Return-Path: root
 Date: May 19 07:09:00 MDT 2026
 From: thodg@iabsd.fr (Thomas de Grivel)
 To: root
-Subject: Welcome to IABSD 0.1 the AI-enhanced BSD !
+Subject: Welcome to IABSD 80.1 the AI-enhanced BSD !
 
 AIBSD.fr is a fork of OpenBSD-7.9 that includes AI-generated
 patches for ext4fs (Linux filesystem with journalling support)

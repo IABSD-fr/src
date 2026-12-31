@@ -47,6 +47,7 @@ id=`basename "${d}"`
 #	sys/sys/param.h:
 #		OpenBSD symbol
 #		OpenBSD_X_X symbol
+#		IABSD_X_X symbol
 #	share/mk/sys.mk
 #		OSMAJOR
 #		OSMINOR
@@ -68,7 +69,7 @@ id=`basename "${d}"`
 #	and disable POOL_DEBUG in sys/conf/GENERIC
 
 ost="IABSD"
-osr="0.1"
+osr="80.1"
 
 cat >vers.c <<eof
 #define STATUS "-current"		/* just after a release */

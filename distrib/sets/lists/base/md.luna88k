@@ -2,11 +2,11 @@
 ./sbin/kbd
 ./sbin/wsconsctl
 ./usr/bin/ld.bfd
-./usr/lib/gcc-lib/m88k-unknown-iabsd0.1
-./usr/lib/gcc-lib/m88k-unknown-iabsd0.1/4.2.1
-./usr/lib/gcc-lib/m88k-unknown-iabsd0.1/4.2.1/collect2
-./usr/lib/gcc-lib/m88k-unknown-iabsd0.1/4.2.1/libgcc.a
-./usr/lib/gcc-lib/m88k-unknown-iabsd0.1/4.2.1/specs
+./usr/lib/gcc-lib/m88k-unknown-iabsd80.1
+./usr/lib/gcc-lib/m88k-unknown-iabsd80.1/4.2.1
+./usr/lib/gcc-lib/m88k-unknown-iabsd80.1/4.2.1/collect2
+./usr/lib/gcc-lib/m88k-unknown-iabsd80.1/4.2.1/libgcc.a
+./usr/lib/gcc-lib/m88k-unknown-iabsd80.1/4.2.1/specs
 ./usr/lib/libstdc++.so.59.0
 ./usr/libdata/perl5/m88k-iabsd
 ./usr/libdata/perl5/m88k-iabsd/.packlist

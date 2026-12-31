@@ -21,7 +21,7 @@
 set -e
 umask 022
 
-R=01
+R=801
 
 ARCH=$(machine)
 
@@ -209,7 +209,7 @@ if ${DO_ISO}; then
 	run cksum -a sha256 BUILDINFO INSTALL.${ARCH} \
 	    bsd bsd.mp bsd.rd *.tgz > SHA256
 	run sort -o SHA256 SHA256
-	while ! run signify -S -s /root/signify/iabsd-01-base.sec \
+	while ! run signify -S -s /root/signify/iabsd-${R}-base.sec \
 	    -m SHA256 -e -x SHA256.sig; do echo "try again" >&2; done
 
 	# Build ISO and install image
@@ -229,7 +229,7 @@ if ${DO_ISO}; then
 	fi
 	run cksum -a sha256 ${_ckfiles} > SHA256
 	run sort -o SHA256 SHA256
-	while ! run signify -S -s /root/signify/iabsd-01-base.sec \
+	while ! run signify -S -s /root/signify/iabsd-${R}-base.sec \
 	    -m SHA256 -e -x SHA256.sig; do echo "try again" >&2; done
 	echo "=== ISO done ==="
 fi
@@ -259,7 +259,7 @@ fi
 if ${DO_SIGN}; then
 	echo "=== Signing packages ==="
 	rm -rf ${PACKAGES}/signed/
-	run pkg_sign -C -s signify2 -s /root/signify/iabsd-01-pkg.sec \
+	run pkg_sign -C -s signify2 -s /root/signify/iabsd-${R}-pkg.sec \
 	    -o ${PACKAGES}/signed/ -S ${PACKAGES}/
 	echo "=== Packages signed ==="
 fi
@@ -271,7 +271,7 @@ if ${DO_FIRMWARE}; then
 	run cd /pub/firmware.iabsd.fr/.tmp
 	run lftp -c mget http://firmware.openbsd.org/firmware/snapshots/*.tgz
 	run cksum -a sha256 -b -h SHA256 *.tgz
-	run signify -S -s /root/signify/iabsd-01-fw.sec -m SHA256 -e
+	run signify -S -s /root/signify/iabsd-${R}-fw.sec -m SHA256 -e
 	run ls -ln > index.txt
 	run cd /pub/firmware.iabsd.fr
 	run rsync -aP --delete .tmp/. firmware/snapshots/

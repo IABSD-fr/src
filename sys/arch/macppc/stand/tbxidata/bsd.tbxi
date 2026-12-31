@@ -34,7 +34,7 @@ MacRISC MacRISC3 MacRISC4
 IABSD/macppc bootloader
 </DESCRIPTION>
 <BOOT-SCRIPT>
-boot cd:,ofwboot /0.1/macppc/bsd.rd
+boot cd:,ofwboot /80.1/macppc/bsd.rd
 </BOOT-SCRIPT>
 <OS-BADGE-ICONS>
 201B

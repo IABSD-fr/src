@@ -48,7 +48,7 @@ SOURCE=$WORK/sets
 DEST=$WORK/target
 PUBKEY=$WORK/test-base.pub
 ARCH=$(machine)
-SET_FILES='base01.tgz comp01.tgz man01.tgz game01.tgz xbase01.tgz xshare01.tgz xfont01.tgz xserv01.tgz'
+SET_FILES='base801.tgz comp801.tgz man801.tgz game801.tgz xbase801.tgz xshare801.tgz xfont801.tgz xserv801.tgz'
 
 fail() {
 	print -u2 -r -- "FAIL: $*"
@@ -110,10 +110,10 @@ download_tests() {
 	http_verify -S base -s "$WORK/downloaded sets" >"$WORK/log" 2>&1 || {
 		cat "$WORK/log"; fail 'HTTP download directory';
 	}
-	for _file in SHA256.sig SHA256 "INSTALL.$ARCH" base01.tgz BUILDINFO; do
+	for _file in SHA256.sig SHA256 "INSTALL.$ARCH" base801.tgz BUILDINFO; do
 		cmp "$SOURCE/$_file" "$WORK/downloaded sets/$_file" || fail "saved $_file"
 	done
-	[[ ! -e $WORK/'downloaded sets'/man01.tgz ]] || fail 'saved unselected set'
+	[[ ! -e $WORK/'downloaded sets'/man801.tgz ]] || fail 'saved unselected set'
 	/bin/ksh "$PROG" -n -p "$PUBKEY" -S base -s "$WORK/downloaded sets" -d "$DEST" \
 	    >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'offline reuse of downloaded sets'; }
 	/bin/ksh "$PROG" -n -p "$PUBKEY" -S base -s "$WORK/downloaded sets" -u "$HTTP_URL" -d "$DEST" \
@@ -124,16 +124,16 @@ download_tests() {
 	[[ ! -e $DEST ]] || fail 'overlapping sets directory created the destination'
 
 	: >"$WORK/requests"
-	http_verify -r 0.1 -S 'xbase man base' >"$WORK/log" 2>&1 || {
+	http_verify -r 80.1 -S 'xbase man base' >"$WORK/log" 2>&1 || {
 		cat "$WORK/log"; fail 'HTTP optional sets';
 	}
-	requests_are SHA256.sig "INSTALL.$ARCH" base01.tgz man01.tgz xbase01.tgz BUILDINFO
+	requests_are SHA256.sig "INSTALL.$ARCH" base801.tgz man801.tgz xbase801.tgz BUILDINFO
 	print 'ok: HTTP optional sets and explicit release'
 
-	grep -vF 'SHA256 (comp01.tgz) = ' "$SOURCE/SHA256" >"$WORK/manifest"
+	grep -vF 'SHA256 (comp801.tgz) = ' "$SOURCE/SHA256" >"$WORK/manifest"
 	signify -S -e -s "$WORK/test-base.sec" -m "$WORK/manifest" -x "$SOURCE/SHA256.sig"
 	: >"$WORK/requests"
-	reject 'missing comp01.tgz in signed checksum list' http_verify
+	reject 'missing comp801.tgz in signed checksum list' http_verify
 	requests_are SHA256.sig
 	sign_sets
 
@@ -145,12 +145,12 @@ download_tests() {
 	cp "$WORK/signature.original" "$SOURCE/SHA256.sig"
 	print 'ok: invalid signatures stop before archive downloads'
 
-	print corrupt >>"$SOURCE/base01.tgz"
+	print corrupt >>"$SOURCE/base801.tgz"
 	reject 'set verification failed' http_verify -s "$WORK/downloaded sets"
-	cmp "$WORK/base.original" "$WORK/downloaded sets/base01.tgz" ||
+	cmp "$WORK/base.original" "$WORK/downloaded sets/base801.tgz" ||
 	    fail 'corrupt download replaced saved set'
 	[[ ! -e $DEST ]] || fail 'corrupt HTTP set wrote the destination'
-	cp "$WORK/base.original" "$SOURCE/base01.tgz"
+	cp "$WORK/base.original" "$SOURCE/base801.tgz"
 
 	mv "$SOURCE/BUILDINFO" "$WORK/BUILDINFO.original"
 	reject 'download failed: BUILDINFO' http_verify
@@ -171,20 +171,20 @@ download_tests() {
 	sign_sets
 	print 'ok: optional remote BUILDINFO follows the signed manifest'
 
-	cp "$SOURCE/base01.tgz" "$SOURCE/base02.tgz"
-	(cd "$SOURCE"; sha256 base02.tgz) >>"$SOURCE/SHA256"
+	cp "$SOURCE/base801.tgz" "$SOURCE/base802.tgz"
+	(cd "$SOURCE"; sha256 base802.tgz) >>"$SOURCE/SHA256"
 	signify -S -e -s "$WORK/test-base.sec" -m "$SOURCE/SHA256" -x "$SOURCE/SHA256.sig"
 	: >"$WORK/requests"
 	reject 'specify -r' http_verify
 	requests_are SHA256.sig
-	http_verify -r 0.1 >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP release selection'; }
-	rm "$SOURCE/base02.tgz"
+	http_verify -r 80.1 >"$WORK/log" 2>&1 || { cat "$WORK/log"; fail 'HTTP release selection'; }
+	rm "$SOURCE/base802.tgz"
 	sign_sets
 	print 'ok: HTTP ambiguous releases require explicit selection'
 
 	reject 'download failed: SHA256.sig' /bin/ksh "$PROG" -n -p "$PUBKEY" \
 	    -u "${HTTP_URL%/sets}/missing" -d "$DEST"
-	reject 'download failed: base01.tgz' /bin/ksh "$PROG" -n -p "$PUBKEY" \
+	reject 'download failed: base801.tgz' /bin/ksh "$PROG" -n -p "$PUBKEY" \
 	    -u "${HTTP_URL%/sets}/truncated" -d "$DEST"
 	[[ ! -e $DEST ]] || fail 'failed HTTP transfer wrote the destination'
 	print 'ok: missing and interrupted downloads leave the destination untouched'
@@ -207,19 +207,19 @@ print xfixture >"$WORK/xconfig/etc/X11/chroot-test"
 print manual >"$WORK/man/usr/share/man/chroot-test"
 tar -czf "$WORK/base/var/sysmerge/etc.tgz" -C "$WORK/config" .
 tar -czf "$WORK/xbase/var/sysmerge/xetc.tgz" -C "$WORK/xconfig" .
-tar -czf "$SOURCE/base01.tgz" -C "$WORK/base" .
-tar -czf "$SOURCE/xbase01.tgz" -C "$WORK/xbase" .
-tar -czf "$SOURCE/man01.tgz" -C "$WORK/man" .
+tar -czf "$SOURCE/base801.tgz" -C "$WORK/base" .
+tar -czf "$SOURCE/xbase801.tgz" -C "$WORK/xbase" .
+tar -czf "$SOURCE/man801.tgz" -C "$WORK/man" .
 for _set in comp game xshare xfont xserv; do
 	mkdir -p "$WORK/$_set/usr/share/chroot-test"
 	print -r -- "$_set" >"$WORK/$_set/usr/share/chroot-test/$_set"
-	tar -czf "$SOURCE/${_set}01.tgz" -C "$WORK/$_set" .
+	tar -czf "$SOURCE/${_set}801.tgz" -C "$WORK/$_set" .
 done
 print -r -- "Test sets for $ARCH" >"$SOURCE/INSTALL.$ARCH"
 print 'chroot regression fixture' >"$SOURCE/BUILDINFO"
 signify -G -n -p "$PUBKEY" -s "$WORK/test-base.sec"
 sign_sets
-cp "$SOURCE/base01.tgz" "$WORK/base.original"
+cp "$SOURCE/base801.tgz" "$WORK/base.original"
 
 reject 'invalid destination' /bin/ksh "$PROG" -n -d /
 reject 'invalid destination' /bin/ksh "$PROG" -n -d ''
@@ -251,13 +251,13 @@ if $DOWNLOADS_ONLY; then
 fi
 
 verify -S "$(printf 'xbase\tbase\nman base')" >"$WORK/log"
-grep -qx 'Sets: base01.tgz man01.tgz xbase01.tgz' "$WORK/log" ||
+grep -qx 'Sets: base801.tgz man801.tgz xbase801.tgz' "$WORK/log" ||
     fail 'set ordering or whitespace handling'
 print 'ok: optional sets, ordering, duplicate names, and whitespace'
 
 reject 'the base set is required' verify -S man
 reject 'unknown set:' verify -S 'base ../bad'
-reject 'invalid release:' verify -r '../0.1'
+reject 'invalid release:' verify -r '../80.1'
 
 mkdir "$DEST"
 print keep >"$DEST/.keep"
@@ -277,25 +277,25 @@ mv "$SOURCE/SHA256.sig" "$WORK/signature"
 reject 'missing SHA256.sig' verify
 mv "$WORK/signature" "$SOURCE/SHA256.sig"
 
-print corrupt >>"$SOURCE/base01.tgz"
+print corrupt >>"$SOURCE/base801.tgz"
 reject 'set verification failed' verify
 [[ ! -e $DEST ]] || fail 'failed verification created the destination'
-cp "$WORK/base.original" "$SOURCE/base01.tgz"
+cp "$WORK/base.original" "$SOURCE/base801.tgz"
 
 signify -G -n -p "$WORK/other-base.pub" -s "$WORK/other-base.sec"
 reject 'set verification failed' /bin/ksh "$PROG" -n \
     -p "$WORK/other-base.pub" -s "$SOURCE" -d "$DEST"
 
-cp "$SOURCE/base01.tgz" "$SOURCE/base02.tgz"
+cp "$SOURCE/base801.tgz" "$SOURCE/base802.tgz"
 reject 'specify -r' verify
-verify -r 0.1 >"$WORK/log"
+verify -r 80.1 >"$WORK/log"
 print 'ok: explicit release selection'
-rm "$SOURCE/base02.tgz"
+rm "$SOURCE/base802.tgz"
 
-tar -czf "$SOURCE/base01.tgz" -C "$WORK/base" bin
+tar -czf "$SOURCE/base801.tgz" -C "$WORK/base" bin
 sign_sets
 reject 'base set is missing var/sysmerge/etc.tgz' verify
-cp "$WORK/base.original" "$SOURCE/base01.tgz"
+cp "$WORK/base.original" "$SOURCE/base801.tgz"
 sign_sets
 
 (
@@ -311,11 +311,11 @@ grep -q 'Sets verified.' "$WORK/log" || fail 'interactive verification'
 [[ ! -e $DEST ]] || fail 'interactive verification wrote target'
 print 'ok: interactive source, destination, and set prompts'
 
-print 'not a tar archive' >"$SOURCE/base01.tgz"
+print 'not a tar archive' >"$SOURCE/base801.tgz"
 sign_sets
 reject 'tar:' verify
 [[ ! -e $DEST ]] || fail 'invalid archive wrote target'
-cp "$WORK/base.original" "$SOURCE/base01.tgz"
+cp "$WORK/base.original" "$SOURCE/base801.tgz"
 sign_sets
 
 # The unsigned SHA256 must not override the authenticated checksum list.

@@ -1476,6 +1476,8 @@ VersionTuple Triple::getOSVersion() const {
     OSName = OSName.substr(OSTypeName.size());
   else if (getOS() == MacOSX)
     OSName.consume_front("macos");
+  else if (getOS() == OpenBSD)
+    OSName.consume_front("iabsd");
   else if (OSName.starts_with("visionos"))
     OSName.consume_front("visionos");
 
